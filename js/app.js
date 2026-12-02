@@ -681,7 +681,7 @@ function cardHTML(p) {
        <div class="stagebar"><i style="width:${Math.round(p.progress * 100)}%"></i></div>`
     : "";
   const img = m && m.thumb
-    ? `<img src="${m.thumb}" alt="">`
+    ? `<img src="${m.thumb}" alt="" draggable="false">`
     : `<span class="placeholder">${p.status === "error" ? "⚠" : "…"}</span>`;
   const stats = m ? `
       <i class="stat br" title="mean brightness">☀ <b>${m.brightness.mean}</b></i>
@@ -1422,15 +1422,21 @@ function bind() {
     const id = Number(card.dataset.id);
     const p = photos.find((x) => x.id === id);
     if (!p) return;
-    selectedId = (selectedId === id) ? null : id;
-    photos.forEach((x) => { x.selected = x.id === selectedId; });
+    if (e.ctrlKey || e.metaKey) {
+      // Ctrl/Cmd+click: toggle the batch selection without opening the inspector
+      p.selected = !p.selected;
+      const first = photos.find((x) => x.selected);
+      selectedId = first ? first.id : null;
+      render();
+      updateAll();
+      return;
+    }
+    // plain click: select this photo and open the inspector
+    selectedId = id;
+    photos.forEach((x) => { x.selected = x.id === id; });
     render();
     updateAll();
-  });
-  $("grid").addEventListener("dblclick", (e) => {
-    if (e.target.closest(".card-rescan")) return;
-    const card = e.target.closest(".card");
-    if (card) openDetail(Number(card.dataset.id));
+    openDetail(id);
   });
 
   // inspector

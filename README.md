@@ -128,7 +128,8 @@ thresholds later in a spreadsheet.
 | `k` / `r` / `f` | keep / reject / flag |
 | `←` `→` | previous / next photo (inside the inspector) |
 | `space` | select photo |
-| `double-click` | open the inspector |
+| `click` | open the inspector |
+| `Ctrl+click` | select photo for batch actions (no inspector) |
 | `esc` | close the inspector / move dialog |
 
 The inspector shows the luminance histogram, the detected face boxes drawn over
