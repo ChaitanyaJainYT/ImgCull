@@ -167,9 +167,11 @@
     <div class="modal-card">
       <button class="modal-close" id="detail-close" title="close">×</button>
       <div class="detail-media">
-        <div class="detail-frame" id="detail-frame">
-          <img id="detail-img" alt="">
-          <div class="face-boxes" id="face-boxes"></div>
+        <div class="detail-viewport" id="detail-viewport">
+          <div class="detail-frame" id="detail-frame">
+            <img id="detail-img" alt="" draggable="false">
+            <div class="face-boxes" id="face-boxes"></div>
+          </div>
         </div>
         <canvas id="detail-hist" width="480" height="88" title="luminance histogram"></canvas>
         <div class="detail-actions">
@@ -181,6 +183,12 @@
           <button id="d-prev">← previous</button>
           <button id="d-rescan" title="Re-analyse this photo">⟳ rescan</button>
           <button id="d-next">next →</button>
+          <span class="zoom-ctl" title="mouse-wheel zooms · drag to pan · 0 resets">
+            <button id="d-zoom-out" aria-label="zoom out">−</button>
+            <span id="d-zoom-label">fit</span>
+            <button id="d-zoom-in" aria-label="zoom in">+</button>
+            <button id="d-zoom-fit" aria-label="reset zoom">fit</button>
+          </span>
         </div>
       </div>
       <div class="detail-info">

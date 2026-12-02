@@ -901,6 +901,40 @@ def pyEngineInfo() -> str:
     })
 
 
+def pyPreview(name, data, max_dim=0) -> str:
+    """Full-resolution JPEG of one photo, for the inspector.
+
+    Decodes through the same path as a scan (TIFF/IFD -> embedded JPEG
+    preview for RAW) but touches no session state, so it can be called at
+    any time -- even while a pyBegin/pyStep job is running.
+    """
+    try:
+        raw = _to_bytes(data)
+        if raw is None or len(raw) == 0:
+            return _json({"ok": False, "error": "empty file"})
+        try:
+            max_dim = int(max_dim or 0)
+        except (TypeError, ValueError):
+            max_dim = 0
+        img, source, note = decode_image(str(name), raw)
+        if img.mode != "RGB":
+            img = img.convert("RGB")
+        if max_dim > 0 and max(img.size) > max_dim:
+            img = _fit_long_side(img, max_dim, _resample("lanczos"))
+        w, h = img.size
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG", quality=90)
+        import base64
+        b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+        return _json({
+            "ok": True, "width": w, "height": h,
+            "source": source, "note": note,
+            "dataURL": "data:image/jpeg;base64," + b64,
+        })
+    except Exception as exc:
+        return _json({"ok": False, "error": "%s: %s" % (type(exc).__name__, exc)})
+
+
 if js is not None:  # expose the API to JavaScript
     # Main thread: js.window.  Web Worker (parallel scan pool): there is no
     # `window`, the worker global scope is the `js` module itself.
@@ -912,3 +946,4 @@ if js is not None:  # expose the API to JavaScript
     _scope.pyStep = pyStep
     _scope.pyCancel = pyCancel
     _scope.pyEngineInfo = pyEngineInfo
+    _scope.pyPreview = pyPreview

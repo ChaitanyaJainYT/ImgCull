@@ -873,16 +873,16 @@ function renderDetail() {
   const m = p.metrics;
   const img = $("detail-img");
   const boxes = $("face-boxes");
-  const frame = $("detail-frame");
+  const vp = $("detail-viewport");
   if (m && m.width && m.height) {
     const ar = (m.width / m.height).toFixed(5);
-    frame.style.aspectRatio = `${m.width} / ${m.height}`;
-    frame.style.width = `min(100%, calc(58vh * ${ar}))`;
-    frame.style.minHeight = "0";
+    vp.style.aspectRatio = `${m.width} / ${m.height}`;
+    vp.style.width = `min(100%, calc(58vh * ${ar}))`;
+    vp.style.minHeight = "0";
   } else {
-    frame.style.aspectRatio = "";
-    frame.style.width = "";
-    frame.style.minHeight = "";
+    vp.style.aspectRatio = "";
+    vp.style.width = "";
+    vp.style.minHeight = "";
   }
   if (m && m.thumb) {
     img.src = m.thumb;
@@ -941,7 +941,115 @@ function renderDetail() {
   $("d-rescan").disabled = !p.file ||
     (p.status !== "done" && p.status !== "error") || moving;
 
+  resetView();
+  showFullRes(p, m && m.thumb ? m.thumb : null);
   drawHistogram(m);
+}
+
+/* ---------------------------------------------------- full-res preview --- */
+/* The card/inspector thumbnail comes from the scan (small data-URL); the
+ * inspector additionally swaps in the full-resolution image as soon as it can
+ * be produced:  the original bytes for formats the browser decodes itself,
+ * or pyPreview() (fresh decode, no session state) for RAW/TIFF.  Results are
+ * cached per photo (LRU of 8) so stepping back and forth is instant. */
+let fullToken = 0;
+const fullCache = new Map();          // photo id -> {url, blob}
+
+function cacheFull(id, rec) {
+  fullCache.delete(id);
+  fullCache.set(id, rec);
+  while (fullCache.size > 8) {
+    const oldest = fullCache.keys().next().value;
+    const stale = fullCache.get(oldest);
+    if (stale && stale.blob) URL.revokeObjectURL(stale.url);
+    fullCache.delete(oldest);
+  }
+}
+
+async function makeFullRes(p) {
+  const hit = fullCache.get(p.id);
+  if (hit) { cacheFull(p.id, hit); return hit.url; }
+  if (!p.file) return null;                      // original was moved away
+  const ext = (p.name.split(".").pop() || "").toLowerCase();
+  if (["jpg", "jpeg", "png", "webp", "gif", "bmp", "avif"].includes(ext)) {
+    const rec = { url: URL.createObjectURL(p.file), blob: true };
+    cacheFull(p.id, rec);
+    return rec.url;
+  }
+  if (!window.pyPreview || !engineReady) return null;   // RAW/TIFF need Python
+  try {
+    const buf = await p.file.arrayBuffer();
+    const out = JSON.parse(window.pyPreview(p.name, new Uint8Array(buf), 0));
+    if (!out || !out.ok || !out.dataURL) return null;
+    const rec = { url: out.dataURL, blob: false };
+    cacheFull(p.id, rec);
+    return rec.url;
+  } catch (_) {
+    return null;
+  }
+}
+
+/* Show the thumb first, then swap to full resolution when it is ready; the
+ * token keeps a slow load from landing on a photo the user has left. */
+function showFullRes(p, fallback) {
+  const token = ++fullToken;
+  const img = $("detail-img");
+  makeFullRes(p).then((url) => {
+    if (!url || token !== fullToken || detailId !== p.id) return;
+    img.onerror = () => {                        // broken data: keep the thumb
+      img.onerror = null;
+      if (fallback) img.src = fallback;
+    };
+    img.src = url;
+  });
+}
+
+/* ------------------------------------------------------------- zoom/pan --- */
+/* transform on .detail-frame (origin 0 0): the image and the face boxes move
+ * together.  s = 1 is "fit", which snaps tx/ty to 0. */
+const view = { s: 1, tx: 0, ty: 0 };
+const ZOOM_MIN = 1;
+const ZOOM_MAX = 8;
+
+function applyView() {
+  const vp = $("detail-viewport");
+  if (!vp) return;
+  if (view.s <= 1.0001) { view.s = 1; view.tx = 0; view.ty = 0; }
+  $("detail-frame").style.transform = view.s === 1
+    ? ""
+    : `translate(${view.tx}px, ${view.ty}px) scale(${view.s})`;
+  vp.classList.toggle("zoomed", view.s > 1);
+  $("d-zoom-label").textContent =
+    view.s === 1 ? "fit" : Math.round(view.s * 100) + "%";
+}
+
+/* keep the zoomed image covering the viewport (no blank edges) */
+function clampView() {
+  const vp = $("detail-viewport");
+  view.tx = Math.min(0, Math.max(vp.clientWidth * (1 - view.s), view.tx));
+  view.ty = Math.min(0, Math.max(vp.clientHeight * (1 - view.s), view.ty));
+}
+
+/* zoom to ns, keeping the point (client x/y, or the centre) stationary */
+function zoomAt(ns, cx, cy) {
+  ns = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, ns));
+  const r = $("detail-viewport").getBoundingClientRect();
+  const x = cx == null ? r.width / 2 : cx - r.left;
+  const y = cy == null ? r.height / 2 : cy - r.top;
+  const px = (x - view.tx) / view.s;
+  const py = (y - view.ty) / view.s;
+  view.s = ns;
+  view.tx = x - px * ns;
+  view.ty = y - py * ns;
+  clampView();
+  applyView();
+}
+
+function resetView() {
+  view.s = 1;
+  view.tx = 0;
+  view.ty = 0;
+  applyView();
 }
 
 function drawHistogram(m) {
@@ -1452,9 +1560,44 @@ function bind() {
   $("d-prev").onclick = () => stepDetail(-1);
   $("d-next").onclick = () => stepDetail(1);
 
+  // inspector zoom / pan
+  $("d-zoom-in").onclick = () => zoomAt(view.s * 1.5);
+  $("d-zoom-out").onclick = () => zoomAt(view.s / 1.5);
+  $("d-zoom-fit").onclick = resetView;
+  $("detail-viewport").addEventListener("wheel", (e) => {
+    if ($("detail").hidden) return;
+    e.preventDefault();                       // don't scroll the modal behind
+    zoomAt(view.s * Math.exp(-e.deltaY * 0.002), e.clientX, e.clientY);
+  }, { passive: false });
+  $("detail-viewport").addEventListener("pointerdown", (e) => {
+    if ($("detail").hidden || e.button !== 0) return;
+    const vp = $("detail-viewport");
+    const sx = e.clientX, sy = e.clientY;
+    const ox = view.tx, oy = view.ty;
+    vp.classList.add("grabbing");
+    const move = (ev) => {
+      view.tx = ox + (ev.clientX - sx);
+      view.ty = oy + (ev.clientY - sy);
+      clampView();
+      applyView();
+    };
+    const up = () => {
+      vp.classList.remove("grabbing");
+      vp.removeEventListener("pointermove", move);
+      vp.removeEventListener("pointerup", up);
+      vp.removeEventListener("pointercancel", up);
+    };
+    vp.setPointerCapture(e.pointerId);
+    vp.addEventListener("pointermove", move);
+    vp.addEventListener("pointerup", up);
+    vp.addEventListener("pointercancel", up);
+  });
+
   // keyboard
   document.addEventListener("keydown", (e) => {
-    if (e.target.matches("input, select, textarea")) return;
+    const t = e.target;
+    if (t && typeof t.matches === "function" &&
+        t.matches("input, select, textarea")) return;
     const open = detailId != null;
     switch (e.key) {
       case "Escape":
@@ -1466,6 +1609,15 @@ function bind() {
       case "k": case "K": setOverride("keep"); break;
       case "r": case "R": setOverride("reject"); break;
       case "f": case "F": setOverride("flag"); break;
+      case "+": case "=":
+        if (open) { zoomAt(view.s * 1.5); e.preventDefault(); }
+        break;
+      case "-": case "_":
+        if (open) { zoomAt(view.s / 1.5); e.preventDefault(); }
+        break;
+      case "0":
+        if (open) { resetView(); e.preventDefault(); }
+        break;
       case " ": {
         const id = open ? detailId : selectedId;
         if (id != null) {

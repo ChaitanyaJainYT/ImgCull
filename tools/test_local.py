@@ -314,6 +314,56 @@ def test_job_state_machine():
     check("pyStep after cancel", st.get("error") == "no active job", st)
 
 
+def test_preview():
+    print("\n[ pyPreview full-resolution preview ]")
+    if not FACE_JPG.exists():
+        return
+    data = FACE_JPG.read_bytes()
+
+    res = json.loads(engine.pyPreview("face1.jpg", data, 0))
+    check("pyPreview ok", res.get("ok") is True,
+          {k: v for k, v in res.items() if k != "dataURL"})
+    check("data url is jpeg",
+          res.get("dataURL", "").startswith("data:image/jpeg;base64,"),
+          res.get("dataURL", "")[:40])
+    from PIL import Image as _Image
+    import io as _io
+    with _Image.open(_io.BytesIO(data)) as im:
+        native = im.size
+    check("native resolution kept",
+          (res.get("width"), res.get("height")) == native,
+          ((res.get("width"), res.get("height")), native))
+
+    res2 = json.loads(engine.pyPreview("face1.jpg", data, 320))
+    check("max_dim downscales",
+          res2.get("ok") is True and max(res2["width"], res2["height"]) == 320,
+          (res2.get("width"), res2.get("height")))
+
+    # pyPreview decodes outside the session: an armed pyBegin job must
+    # survive it and still finish with sane metrics.
+    engine.pyInit(CASCADE_XML.read_bytes())
+    begin = json.loads(engine.pyBegin("face1.jpg", data))
+    check("job armed", begin.get("ok") is True, begin)
+    res3 = json.loads(engine.pyPreview("face1.jpg", data, 640))
+    check("preview while job armed", res3.get("ok") is True, res3.get("error"))
+    steps = 0
+    st = {}
+    while True:
+        st = json.loads(engine.pyStep(50))
+        steps += 1
+        if st.get("done"):
+            break
+        assert steps < 4000, "job never finished"
+    check("session survived preview",
+          st.get("metrics", {}).get("ok") is True, st)
+    engine.pyCancel()
+
+    bad = json.loads(engine.pyPreview("bad.nef", b"not an image at all"))
+    check("pyPreview rejects garbage", bad.get("ok") is False, bad)
+    empty = json.loads(engine.pyPreview("x.jpg", b""))
+    check("pyPreview rejects empty", empty.get("ok") is False, empty)
+
+
 def main():
     print("ImgCull engine tests")
     test_cascade_parse()
@@ -322,6 +372,7 @@ def main():
     test_faces_haar_vs_opencv()
     test_skin_fallback()
     test_job_state_machine()
+    test_preview()
     print("\n%d passed, %d failed" % (PASS, FAIL))
     return 1 if FAIL else 0
 

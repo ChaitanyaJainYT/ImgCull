@@ -127,13 +127,20 @@ thresholds later in a spreadsheet.
 | --- | --- |
 | `k` / `r` / `f` | keep / reject / flag |
 | `←` `→` | previous / next photo (inside the inspector) |
+| `+` / `-` | zoom the inspector image in / out |
+| `0` | reset the inspector zoom to fit |
 | `space` | select photo |
 | `click` | open the inspector |
 | `Ctrl+click` | select photo for batch actions (no inspector) |
 | `esc` | close the inspector / move dialog |
 
 The inspector shows the luminance histogram, the detected face boxes drawn over
-the photo, and the full metric table.
+the photo, and the full metric table. The image itself is the **full-resolution
+original** — JPEG/PNG/WebP load straight from the picked file, RAW/TIFF are
+re-decoded by `pyPreview()` — and it is zoomable: mouse wheel zooms about the
+cursor, dragging pans, and the `− % + fit` buttons under the photo do the same
+(100–800 %, `0` or **fit** returns to the fitted view). Face boxes zoom and pan
+with the image.
 
 ---
 
@@ -163,7 +170,7 @@ index.html
       └─ vendor/haarcascade_frontalface_default.xml             (OpenCV cascade)
 ```
 
-`py/main.py` registers five synchronous functions on `window` that return JSON
+`py/main.py` registers six synchronous functions on `window` that return JSON
 strings:
 
 | Function | Job |
@@ -173,6 +180,7 @@ strings:
 | `pyStep(ms)` | advance the analysis by ~*ms* of work, return metrics |
 | `pyCancel()` | abandon the current photo |
 | `pyEngineInfo()` | numpy / pillow / detector versions |
+| `pyPreview(name, bytes, maxDim)` | full-resolution JPEG data-URL for the inspector |
 
 One photo runs per `pyBegin`, and `app.js` calls `pyStep(24)` in a loop,
 `await`ing a macrotask between calls so the page never freezes — thumbnails,
@@ -220,7 +228,7 @@ vendor/
   cascadedetect.*                       OpenCV reference source for the port
 tools/
   fetch_assets.py       vendor / restore the PyScript runtime
-  test_local.py         36 tests for the engine, run without a browser
+  test_local.py         45 tests for the engine, run without a browser
   make_testdata.py      regenerates the synthetic photos in testdata/
   testdata/             sample images used by the browser smoke test
 ```
@@ -232,8 +240,9 @@ python tools/test_local.py
 ```
 
 Exercises the TIFF/RAW-preview parser, brightness and sharpness metrics, the
-Haar port against real OpenCV output, the skin-tone fallback, and the
-`pyBegin`/`pyStep`/`pyCancel` state machine — 36 checks, no browser needed.
+Haar port against real OpenCV output, the skin-tone fallback, the
+`pyBegin`/`pyStep`/`pyCancel` state machine, and `pyPreview` (native
+resolution, downscaling, session safety) — 45 checks, no browser needed.
 
 ```bash
 python tools/make_testdata.py
