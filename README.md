@@ -44,6 +44,61 @@ offline bundle.
 
 ---
 
+## Scan cache
+
+Every finished scan is saved in the browser's IndexedDB, keyed by
+`version | detector | file name | size | modified time`. Re-adding the same
+folder later — or just reloading the page — shows the saved results instantly:
+cards get a `cached` chip, the queue is empty and **Start** stays greyed out.
+
+* **⟳ Rescan** (toolbar) re-runs everything, ignoring the cache; the ⟳ button on
+  a card and in the inspector re-run just that photo.
+* The **Scan** section in the sidebar shows how many entries are stored and
+  offers **Clear cache**; untick *save scan results* to disable caching for the
+  session.
+* Switching the face detector (Haar ↔ heuristic) or bumping `CACHE_VERSION`
+  invalidates old entries automatically; failed scans are never cached.
+
+## Parallel scanning
+
+Each photo is analysed in its own Web Worker with its own copy of the Python
+engine (`js/engine-worker.js`), so several frames are number-crushed at once.
+The **Workers** selector picks the pool size — *auto* = `min(cores − 1, 4)` —
+and the status badge shows the live count (`✓ ready · 4 scan workers`).
+
+Measured on 50 × ~21 MB NEFs (embedded-JPEG-preview analysis, 16-core machine):
+
+| Workers | Time |
+| --- | --- |
+| 1 | 85 s |
+| 4 (auto) | **30 s** |
+
+Reloading that folder afterwards loads all 50 from the cache with zero scanning.
+If the pool cannot start (strict browser settings, out of memory) the app falls
+back to the main-thread engine — slower, but scanning keeps working.
+
+## Move rejects to another folder
+
+**⇲ Move…** (enabled once photos are done) opens the move dialog:
+
+* choose the set — **rejected / kept / flagged / all** — and the destination
+  folder, optionally inside a new subfolder
+* **Also remove originals** performs a true move (write, then delete the
+  source). It requires the photos to have been opened with **Open folder…**
+  (File System Access API, Chrome/Edge) and shows how many of the selected
+  photos can actually be moved — the rest are copied.
+* name conflicts: same name *and* size in the destination counts as already
+  moved (skipped); a different file with the same name becomes
+  `name (1).ext`
+* browsers without directory writing (Firefox/Safari) offer a **ZIP** button
+  instead — a dependency-free, store-only archive of the selected set
+
+Cards show a `moved` / `copied` chip afterwards. Moved photos lose the reference
+to their original file, so they can't be re-scanned (everything else still
+works).
+
+---
+
 ## The rules
 
 Rules live in the left sidebar and are evaluated **in JavaScript**, so dragging
@@ -74,7 +129,7 @@ thresholds later in a spreadsheet.
 | `←` `→` | previous / next photo (inside the inspector) |
 | `space` | select photo |
 | `double-click` | open the inspector |
-| `esc` | close the inspector |
+| `esc` | close the inspector / move dialog |
 
 The inspector shows the luminance histogram, the detected face boxes drawn over
 the photo, and the full metric table.
@@ -100,6 +155,9 @@ will report a decode error.
 ```
 index.html
  ├─ js/app.js        UI, drag & drop, queue, verdicts, CSV      (JS)
+ ├─ js/cache.js      IndexedDB scan cache                       (JS)
+ ├─ js/zip.js        dependency-free store-only ZIP writer      (JS)
+ ├─ js/engine-worker.js  per-photo Web Worker: Pyodide + engine (JS)
  └─ py/main.py       decode + metrics + face detection          (Python, via PyScript)
       └─ vendor/haarcascade_frontalface_default.xml             (OpenCV cascade)
 ```
@@ -120,6 +178,12 @@ One photo runs per `pyBegin`, and `app.js` calls `pyStep(24)` in a loop,
 spinners and the progress bar keep painting while a 20 MP frame is number-
 crunched. Face detection is chunked per scale inside Python for the same
 reason.
+
+The same bridge runs inside the parallel worker pool: each
+`js/engine-worker.js` boots its own Pyodide, imports `py/main.py`, and processes
+one photo per message (`init` / `scan` / `cancel` / `shutdown`). The main-thread
+engine stays booted as a fallback, and a photo whose worker dies mid-scan is
+re-queued for another engine.
 
 Metrics produced per photo:
 
@@ -144,6 +208,9 @@ tuning is zero.
 index.html              page shell + the pyscript-assets block
 css/style.css           dark theme
 js/app.js               UI, queue orchestration, verdicts, CSV export
+js/cache.js             IndexedDB scan cache
+js/zip.js               store-only ZIP writer (move-dialog fallback)
+js/engine-worker.js     Web Worker that boots Pyodide + py/main.py
 py/main.py              the analysis engine (pure Python + numpy/Pillow)
 pyscript.json           PyScript config: packages / interpreter
 vendor/
@@ -185,7 +252,15 @@ used to smoke-test the pipeline end to end.
 * **A RAW file reports a decode error** — the body stored no embedded JPEG
   preview. Convert it to DNG/JPEG first.
 * **Start is greyed out** — press **Start** only after photos are queued and
-  the badge shows `✓ ready`.
+  the badge shows `✓ ready`. If every photo already shows a `cached` chip there
+  is nothing to scan: use **⟳ Rescan** to force a fresh run.
+* **Move… stays disabled** — pick a set with at least one done photo; the
+  destination must be chosen before **Move** unlocks. *Also remove originals*
+  only appears for photos opened via **Open folder…** in a Chromium browser —
+  everything else is copied (or use the ZIP button).
+* **Status says `worker pool failed`** — the workers could not boot; scanning
+  still runs on the main thread. Reload the page, or lower the **Workers**
+  count.
 
 ## Credits
 
