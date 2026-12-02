@@ -43,13 +43,15 @@ const cfg = {
   hideRejected: false,
   view: "all",
   sort: "name",
+  cache: true,
 };
 
-function newPhoto(file) {
+function newPhoto(file, path) {
   return {
     id: nextId++,
-    name: file.webkitRelativePath || file.name,
+    name: path || file.webkitRelativePath || file.name,
     file,
+    lastModified: file.lastModified || 0,
     size: file.size,
     status: "pending",     // pending | running | done | error
     stage: "",
@@ -61,6 +63,13 @@ function newPhoto(file) {
     override: null,        // "keep" | "reject" | "flag" | null
     verdict: "pending",
     selected: false,
+    fromCache: false,      // results loaded from IndexedDB
+    skipCache: false,      // rescan requested: don't read the cache
+    moved: false,          // original removed after a move
+    movedTo: null,         // name it got in the destination folder
+    srcHandle: null,       // FileSystemFileHandle (when opened as a folder)
+    srcRoot: null,         // FileSystemDirectoryHandle of the opened folder
+    srcPath: null,         // path relative to srcRoot
   };
 }
 
@@ -71,11 +80,49 @@ function setStatus(cls, text) {
   el.textContent = text;
 }
 
+/* Combine main-engine + worker-pool state into the status badge. */
+function refreshStatus() {
+  if (!mainInfo && !poolInfo) return;          // nothing tried yet
+  const anyOk = (mainInfo && mainInfo.ok) || (poolInfo && poolInfo.ok);
+  const faces = (poolInfo && poolInfo.ok && poolInfo.faces) ||
+                (mainInfo && mainInfo.ok && mainInfo.faces);
+  const stages = (mainInfo && mainInfo.ok && mainInfo.stages) ||
+                 (poolInfo && poolInfo.ok && poolInfo.stages);
+  const workers = (poolInfo && poolInfo.ok && poolInfo.n)
+    ? `${poolInfo.n} scan worker${poolInfo.n > 1 ? "s" : ""}` : null;
+
+  let cls, text;
+  if (!anyOk) {
+    cls = "error";
+    text = "✗ Python failed to load — check network / run tools/fetch_assets.py";
+  } else if (faces === "haar") {
+    cls = "ready";
+    text = `✓ ready${workers ? " · " + workers : ""} · Haar face detector (${stages} stages)`;
+  } else if (faces === "skin") {
+    cls = "warn";
+    text = `⚠ ready${workers ? " · " + workers : ""} · heuristic face detector (vendor cascade missing)`;
+  } else {
+    cls = "warn";
+    text = `⚠ ready${workers ? " · " + workers : ""} · cascade error: ` +
+           ((mainInfo && mainInfo.error) || (poolInfo && poolInfo.error) || "");
+  }
+  setStatus(cls, text);
+
+  const engine = (mainInfo && mainInfo.engine) || (poolInfo && poolInfo.engine);
+  let title = "";
+  if (engine) title = `numpy ${engine.numpy} · pillow ${engine.pillow} · faces=${engine.faces}`;
+  if (!workers && poolInfo && poolInfo.ok === false && poolInfo.error) {
+    title += (title ? " · " : "") + "workers unavailable: " + poolInfo.error;
+  }
+  $("engine-status").title = title;
+}
+
 async function waitForEngine() {
   const t0 = Date.now();
   while (!(window.pyInit && window.pyBegin && window.pyStep && window.pyEngineInfo)) {
     if (Date.now() - t0 > 90000) {
-      setStatus("error", "✗ Python failed to load — check network / run tools/fetch_assets.py");
+      mainInfo = { ok: false, error: "Python failed to load in 90s" };
+      refreshStatus();
       return;
     }
     await sleep(120);
@@ -92,37 +139,43 @@ async function waitForEngine() {
   try {
     out = JSON.parse(window.pyInit(cascade));
   } catch (e) {
-    setStatus("error", "✗ engine init failed: " + e);
+    mainInfo = { ok: false, error: String(e) };
+    refreshStatus();
     return;
   }
 
   engineReady = true;
-  if (out.ok && out.faces === "haar") {
-    setStatus("ready", `✓ ready · Haar face detector (${out.stages} stages)`);
-  } else if (out.ok) {
-    setStatus("warn", "⚠ ready · heuristic face detector (vendor cascade missing)");
-  } else {
-    setStatus("warn", "⚠ ready · cascade error: " + (out.error || ""));
-  }
+  mainInfo = out;
+  if (out.ok) engineFaces = out.faces;
+  refreshStatus();
+  cacheFlushWait();
   try {
     const info = JSON.parse(window.pyEngineInfo());
-    $("engine-status").title =
-      `numpy ${info.numpy} · pillow ${info.pillow} · faces=${info.faces}`;
+    mainInfo.engine = info;
   } catch (_) {}
   updateButtons();
 }
 
 /* ------------------------------------------------------------------ files */
-function addFiles(fileList) {
+function addFiles(items) {
   const seen = new Set(photos.map((p) => p.name + "|" + p.size));
   let added = 0;
-  for (const f of fileList || []) {
+  for (const it of items || []) {
+    const f = it instanceof File ? it : (it && it.file);
     if (!f || !ACCEPT.test(f.name)) continue;
-    const key = (f.webkitRelativePath || f.name) + "|" + f.size;
+    const path = (it && it.path) || f.webkitRelativePath || f.name;
+    const key = path + "|" + f.size;
     if (seen.has(key)) continue;
     seen.add(key);
-    photos.push(newPhoto(f));
+    const p = newPhoto(f, path);
+    if (it && it.handle) {
+      p.srcHandle = it.handle;
+      p.srcRoot = it.root || null;
+      p.srcPath = it.path || f.name;
+    }
+    photos.push(p);
     added++;
+    cacheGet(p);                 // instant results if this file was scanned before
   }
   if (added) {
     render();
