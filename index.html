@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ImgCull — offline photo culling</title>
+  <link rel="stylesheet" href="css/style.css">
+
+  <!--
+    PyScript runtime.  For a fully offline install run:
+        python tools/fetch_assets.py --offline
+    which vendors the runtime + Pyodide + wheels into vendor/ and rewrites the
+    block below (and pyscript.json) to point at the local copies.  Run
+        python tools/fetch_assets.py --online
+    to go back to the CDN.
+  -->
+  <!-- pyscript-assets:begin -->
+  <link rel="stylesheet" href="vendor/pyscript/core.css">
+  <script type="module" src="vendor/pyscript/core.js" offline></script>
+  <!-- pyscript-assets:end -->
+
+  <script src="js/cache.js" defer></script>
+  <script src="js/zip.js" defer></script>
+  <script src="js/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo">📷</span>
+      <strong>ImgCull</strong>
+      <span class="tagline">offline culling · brightness · blur · faces</span>
+    </div>
+
+    <div class="engine" id="engine-status" title="Python (Pyodide) engine status">⏳ starting Python…</div>
+
+    <div class="actions">
+      <button id="btn-folder" class="primary">Open folder…</button>
+      <button id="btn-files">Add files…</button>
+      <button id="btn-start" disabled>▶ Start</button>
+      <button id="btn-pause" hidden>⏸ Pause</button>
+      <button id="btn-rescan" disabled title="Re-analyse every scanned photo (ignores the saved results)">⟳ Rescan</button>
+      <button id="btn-move" disabled title="Copy or move photos into another folder">⇲ Move…</button>
+      <button id="btn-reset" disabled>Reset</button>
+      <button id="btn-export" disabled>Export CSV</button>
+    </div>
+  </header>
+
+  <div class="progress" id="progress-wrap" hidden>
+    <div class="progress-track"><div class="progress-fill" id="progress-fill"></div></div>
+    <div class="progress-text" id="progress-text"></div>
+  </div>
+
+  <div class="banner" id="file-warning" hidden>
+    ⚠ This page was opened as a <code>file://</code> URL. Because of browser
+    security rules Python cannot load from disk that way — serve the folder
+    instead: <code>python -m http.server</code> then open
+    <code>http://localhost:8000</code>.
+  </div>
+
+  <div class="layout">
+    <aside class="sidebar">
+      <section>
+        <h3>View</h3>
+        <div class="tabs" id="view-tabs">
+          <button data-view="all" class="active">All <span id="cnt-all">0</span></button>
+          <button data-view="keep">Keep <span id="cnt-keep">0</span></button>
+          <button data-view="reject">Reject <span id="cnt-reject">0</span></button>
+          <button data-view="flag">Flag <span id="cnt-flag">0</span></button>
+        </div>
+        <label class="rule inline"><input type="checkbox" id="hide-rejected"> hide rejected</label>
+      </section>
+
+      <section>
+        <h3>Auto-reject rules</h3>
+
+        <label class="rule"><input type="checkbox" id="rule-dark" checked>
+          Too dark <span class="hint">mean &lt; <b id="val-dark">45</b></span></label>
+        <input type="range" id="rng-dark" min="0" max="120" value="45">
+
+        <label class="rule"><input type="checkbox" id="rule-bright" checked>
+          Too bright <span class="hint">mean &gt; <b id="val-bright">215</b></span></label>
+        <input type="range" id="rng-bright" min="135" max="255" value="215">
+
+        <label class="rule"><input type="checkbox" id="rule-clip" checked>
+          Clipped exposure <span class="hint">&gt; <b id="val-clip">25</b>% pixels</span></label>
+        <input type="range" id="rng-clip" min="1" max="90" value="25">
+
+        <label class="rule"><input type="checkbox" id="rule-blur" checked>
+          Blurry / out of focus <span class="hint">score &lt; <b id="val-blur">50</b></span></label>
+        <input type="range" id="rng-blur" min="5" max="300" value="50">
+
+        <label class="rule"><input type="checkbox" id="rule-motion">
+          Reject motion blur</label>
+
+        <label class="rule"><input type="checkbox" id="rule-noface">
+          Require faces <span class="hint">≥ <b id="val-faces">1</b></span></label>
+        <input type="range" id="rng-faces" min="1" max="10" value="1">
+      </section>
+
+      <section>
+        <h3>Sort</h3>
+        <select id="sort-by">
+          <option value="name">File name</option>
+          <option value="sharp-desc">Sharpest first</option>
+          <option value="sharp-asc">Blurriest first</option>
+          <option value="dark">Darkest first</option>
+          <option value="bright">Brightest first</option>
+          <option value="faces">Most faces first</option>
+        </select>
+      </section>
+
+      <section>
+        <h3>Scan</h3>
+        <label class="rule" for="workers">Parallel workers</label>
+        <select id="workers" title="How many photos are analysed at the same time">
+          <option value="auto" selected>Auto (CPU cores − 1, max 4)</option>
+          <option value="1">1 — single threaded</option>
+          <option value="2">2 workers</option>
+          <option value="4">4 workers</option>
+          <option value="6">6 workers</option>
+          <option value="8">8 workers</option>
+        </select>
+        <label class="rule"><input type="checkbox" id="cache-on" checked>
+          Remember scans between sessions</label>
+        <div class="batch">
+          <button id="btn-clear-cache" title="Delete all saved scan results from this browser">Clear cache (<span id="cache-count">0</span>)</button>
+        </div>
+        <p class="hint">Saved results load instantly when the same photos are added again — use ⟳ to force a fresh scan.</p>
+      </section>
+
+      <section>
+        <h3>Batch actions</h3>
+        <div class="batch">
+          <button id="btn-keep-sel">Keep selected</button>
+          <button id="btn-reject-sel">Reject selected</button>
+          <button id="btn-clear-over">Clear overrides</button>
+        </div>
+        <p class="hint">Click a card to select · double-click it to inspect.</p>
+      </section>
+
+      <section class="help">
+        <h3>Keyboard</h3>
+        <ul>
+          <li><kbd>k</kbd> keep · <kbd>r</kbd> reject · <kbd>f</kbd> flag</li>
+          <li><kbd>←</kbd> <kbd>→</kbd> prev / next photo</li>
+          <li><kbd>space</kbd> select photo · <kbd>esc</kbd> close inspector</li>
+        </ul>
+      </section>
+    </aside>
+
+    <main class="gallery">
+      <div class="empty" id="empty-state">
+        <div class="empty-icon">🖼️</div>
+        <h2>Drag &amp; drop photos or a whole folder</h2>
+        <p>or use <b>Open folder…</b> / <b>Add files…</b> above</p>
+        <p class="hint">JPEG · PNG · WebP · TIFF · <b>NEF</b> · <b>RAW</b> · ARW · CR2 · DNG · ORF · PEF · RW2<br>
+          Everything runs locally in your browser — nothing is uploaded anywhere.</p>
+      </div>
+      <div class="grid" id="grid"></div>
+    </main>
+  </div>
+
+  <div class="drop-overlay" id="drop-overlay" hidden><div>Drop to add photos</div></div>
+
+  <!-- photo inspector -->
+  <div class="modal" id="detail" hidden>
+    <div class="modal-card">
+      <button class="modal-close" id="detail-close" title="close">×</button>
+      <div class="detail-media">
+        <div class="detail-frame" id="detail-frame">
+          <img id="detail-img" alt="">
+          <div class="face-boxes" id="face-boxes"></div>
+        </div>
+        <canvas id="detail-hist" width="480" height="88" title="luminance histogram"></canvas>
+        <div class="detail-actions">
+          <button id="d-keep" class="keep">✓ Keep <kbd>k</kbd></button>
+          <button id="d-reject" class="reject">✗ Reject <kbd>r</kbd></button>
+          <button id="d-flag" class="flag">⚑ Flag <kbd>f</kbd></button>
+        </div>
+        <div class="detail-nav">
+          <button id="d-prev">← previous</button>
+          <button id="d-rescan" title="Re-analyse this photo">⟳ rescan</button>
+          <button id="d-next">next →</button>
+        </div>
+      </div>
+      <div class="detail-info">
+        <h2 id="detail-name">—</h2>
+        <div class="detail-verdict" id="detail-verdict"></div>
+        <div class="reasons" id="detail-reasons"></div>
+        <table id="detail-table"></table>
+        <p class="hint" id="detail-note"></p>
+      </div>
+    </div>
+  </div>
+
+  <!-- move / copy photos to another folder -->
+  <div class="modal" id="move-modal" hidden>
+    <div class="modal-card move-card">
+      <button class="modal-close" id="move-close" title="close">×</button>
+      <h2>Move photos to a folder</h2>
+
+      <fieldset class="move-sets">
+        <legend>Which photos?</legend>
+        <label><input type="radio" name="move-set" value="reject" checked>
+          Rejected <b id="mv-cnt-reject">0</b></label>
+        <label><input type="radio" name="move-set" value="keep">
+          Kept <b id="mv-cnt-keep">0</b></label>
+        <label><input type="radio" name="move-set" value="flag">
+          Flagged <b id="mv-cnt-flag">0</b></label>
+        <label><input type="radio" name="move-set" value="all">
+          All scanned <b id="mv-cnt-all">0</b></label>
+      </fieldset>
+
+      <div class="move-dest">
+        <button id="mv-choose">Choose destination folder…</button>
+        <span id="mv-dest-name" class="hint">no folder chosen</span>
+        <label class="rule" for="mv-subfolder">Subfolder (optional)</label>
+        <input type="text" id="mv-subfolder" placeholder="e.g. Rejected" spellcheck="false">
+      </div>
+
+      <label class="rule" id="mv-delete-row">
+        <input type="checkbox" id="mv-delete" checked>
+        <span id="mv-delete-label">Also remove originals (true move)</span>
+      </label>
+      <p class="hint" id="mv-note"></p>
+
+      <div class="progress" id="mv-progress" hidden>
+        <div class="progress-track"><div class="progress-fill" id="mv-fill"></div></div>
+        <span class="progress-text" id="mv-text"></span>
+      </div>
+      <p class="move-error" id="mv-error" hidden></p>
+
+      <div class="move-actions">
+        <button id="mv-go" class="primary" disabled>Move…</button>
+        <button id="mv-zip" title="Pack the selected photos into a .zip and download it">Download ZIP instead</button>
+        <button id="mv-cancel">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <input type="file" id="input-files" multiple hidden
+         accept=".jpg,.jpeg,.png,.webp,.gif,.tif,.tiff,.nef,.raw,.arw,.cr2,.crw,.dng,.orf,.pef,.rw2,.raf,.nrw,.sr2,.srw,.kdc,.erf,.mrw,.x3f,image/*">
+  <input type="file" id="input-folder" webkitdirectory directory multiple hidden>
+
+  <!-- the Python engine (PyScript) -->
+  <script type="py" src="./py/main.py" config="./pyscript.json"></script>
+</body>
+</html>
